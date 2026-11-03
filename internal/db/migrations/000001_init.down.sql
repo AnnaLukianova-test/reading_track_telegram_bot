@@ -1,0 +1,4 @@
+DROP TABLE IF EXISTS reading_status;
+DROP TABLE IF EXISTS book;
+DROP TABLE IF EXISTS book_author;
+DROP TABLE IF EXISTS users;
