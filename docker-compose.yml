@@ -21,6 +21,9 @@ services:
     environment:
       DATABASE_URL: ${DATABASE_URL}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
+      LOG_FILE: /logs/telegram.log
+    volumes:
+      - ./logs:/logs
 
 volumes:
   pgdata:
