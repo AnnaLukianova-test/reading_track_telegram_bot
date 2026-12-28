@@ -33,6 +33,10 @@ type ReaderBook struct {
 	Title    string
 }
 
+func (rb *ReaderBook) FullTitle() string {
+	return `"` + rb.Title + `" ` + rb.Author
+}
+
 func (s *DbStore) UpsertUser(ctx context.Context, telegramID int64, name string) (int64, error) {
 	var id int64
 	err := s.pool.QueryRow(ctx, `

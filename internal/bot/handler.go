@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"log/slog"
 	"read_track/internal/db"
 	"strconv"
@@ -13,25 +14,17 @@ import (
 )
 
 const (
-	msgRegistered = "Вы зарегистрированы."
-	msgNeedStart  = "Сначала отправьте /start."
-	msgAskAuthor  = "Напишите имя автора."
-	msgAskTitle   = "Напишите название книги."
-	msgChooseBook = "Выберите книгу, которую хотите отметить прочитанной:"
-	msgFinishBook = "Ура! Поздравляем с прочитанной книжкой"
+	msgRegistered          = "Вы зарегистрированы."
+	msgNeedStart           = "Сначала отправьте /start."
+	msgAskAuthor           = "Напишите имя автора."
+	msgAskTitle            = "Напишите название книги."
+	msgChooseBook          = "Выберите книгу, которую хотите отметить прочитанной:"
+	msgFinishBook          = "Ура! Поздравляем с прочитанной книжкой"
+	msgListUnfinishedBooks = "Список недочитанных книг:"
 )
 
 type Sender interface {
 	SendMessage(ctx context.Context, chatID int64, text string, replyMarkup map[string]any) error
-}
-
-type Message struct {
-	ChatID    int64
-	UserID    int64
-	FirstName string
-	LastName  string
-	Username  string
-	Text      string
 }
 
 type step int
@@ -88,7 +81,9 @@ func (h *Handler) Handle(ctx context.Context, msg Message) error {
 		case "start_book":
 			return h.startBook(ctx, msg)
 		case "finish_book":
-			return h.sendUnfinishedBooks(ctx, msg, h.logger)
+			return h.sendBooksToFinish(ctx, msg, h.logger)
+		case "in_progress":
+			return h.listUnfinishedBooks(ctx, msg, h.logger)
 		default:
 			h.logger.Error("Don't have handler for " + name)
 			return nil
@@ -117,7 +112,7 @@ func (h *Handler) Handle(ctx context.Context, msg Message) error {
 }
 
 func (h *Handler) start(ctx context.Context, msg Message) error {
-	if _, err := h.store.UpsertUser(ctx, msg.UserID, profileName(msg)); err != nil {
+	if _, err := h.store.UpsertUser(ctx, msg.UserID, msg.profileName()); err != nil {
 		return fmt.Errorf("register user: %w", err)
 	}
 	return h.sender.SendMessage(ctx, msg.ChatID, msgRegistered, nil)
@@ -163,25 +158,29 @@ func (h *Handler) finishBook(ctx context.Context, msg Message, logger *slog.Logg
 	return h.sender.SendMessage(ctx, msg.ChatID, msgFinishBook, nil)
 }
 
-func (h *Handler) sendUnfinishedBooks(ctx context.Context, msg Message, logger *slog.Logger) error {
+func (h *Handler) getUnfinishedBooksByUser(ctx context.Context, msg Message) ([]db.ReaderBook, int64, error) {
 	userID, err := h.getUser(ctx, msg)
 
 	if err != nil {
-		return err
+		return nil, 0, err
+	}
+
+	books, err := h.store.FindUnfinishedBooks(ctx, userID)
+	return books, userID, err
+}
+
+func (h *Handler) sendBooksToFinish(ctx context.Context, msg Message, logger *slog.Logger) error {
+	unfinishedBooks, userID, e := h.getUnfinishedBooksByUser(ctx, msg)
+
+	if e != nil {
+		return e
 	}
 
 	h.sessions[msg.UserID] = &session{step: stepFinish, userID: userID}
-
-	unfinishedBooks, e := h.store.FindUnfinishedBooks(ctx, userID)
-
-	if e != nil {
-		return err
-	}
-
 	boardBookElems := make([][]*boardElement, 0)
 
 	for _, j := range unfinishedBooks {
-		boardBookElems = append(boardBookElems, []*boardElement{&boardElement{`"` + j.Title + `" ` + j.Author, j.Id}})
+		boardBookElems = append(boardBookElems, []*boardElement{&boardElement{j.FullTitle(), j.Id}})
 	}
 
 	replyBoardObj := replyMarkup{boardBookElems}
@@ -200,6 +199,27 @@ func (h *Handler) sendUnfinishedBooks(ctx context.Context, msg Message, logger *
 	}
 
 	return h.sender.SendMessage(ctx, msg.ChatID, msgChooseBook, replyBoardArr)
+}
+
+func (h *Handler) listUnfinishedBooks(ctx context.Context, msg Message, logger *slog.Logger) error {
+	unfinishedBooks, _, e := h.getUnfinishedBooksByUser(ctx, msg)
+
+	if e != nil {
+		return e
+	}
+
+	if unfinishedBooks == nil {
+		return h.sender.SendMessage(ctx, msg.ChatID, "У вас нет непрочитанных книг :)", nil)
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n", html.EscapeString(msgListUnfinishedBooks))
+
+	for i, item := range unfinishedBooks {
+		fmt.Fprintf(&b, "%d. %s\n", i+1, item.FullTitle())
+	}
+
+	return h.sender.SendMessage(ctx, msg.ChatID, b.String(), nil)
 }
 
 // tries to find user in inner database, if not found - redirect user to start
@@ -233,39 +253,15 @@ func (h *Handler) saveAuthor(ctx context.Context, msg Message, session *session)
 
 func (h *Handler) saveTitle(ctx context.Context, msg Message, session *session) error {
 	title := strings.TrimSpace(msg.Text)
+
 	if title == "" {
 		return h.sender.SendMessage(ctx, msg.ChatID, msgAskTitle, nil)
 	}
+
 	if err := h.store.CreateBookStatus(ctx, session.authorID, title, session.userID); err != nil {
 		return fmt.Errorf("save book: %w", err)
 	}
+
 	delete(h.sessions, msg.UserID)
 	return h.sender.SendMessage(ctx, msg.ChatID, fmt.Sprintf("Книга «%s» добавлена.", title), nil)
-}
-
-func command(text string) (string, bool) {
-	text = strings.TrimSpace(text)
-	if text == "" || text[0] != '/' {
-		return "", false
-	}
-	field := strings.Fields(text)[0]
-	field = strings.TrimPrefix(field, "/")
-	if i := strings.IndexByte(field, '@'); i >= 0 {
-		field = field[:i]
-	}
-	if field == "" {
-		return "", false
-	}
-	return field, true
-}
-
-func profileName(msg Message) string {
-	name := strings.TrimSpace(strings.TrimSpace(msg.FirstName) + " " + strings.TrimSpace(msg.LastName))
-	if name == "" {
-		name = strings.TrimSpace(msg.Username)
-	}
-	if name == "" {
-		return "user"
-	}
-	return name
 }
