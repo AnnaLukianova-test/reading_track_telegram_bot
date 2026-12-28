@@ -101,15 +101,29 @@ func (h *Handler) start(ctx context.Context, msg Message) error {
 }
 
 func (h *Handler) startBook(ctx context.Context, msg Message) error {
-	userID, ok, err := h.store.FindUser(ctx, msg.UserID)
+	userID, err := h.getUser(ctx, msg)
+
 	if err != nil {
-		return fmt.Errorf("find user: %w", err)
+		return err
 	}
-	if !ok {
-		return h.sender.SendMessage(ctx, msg.ChatID, msgNeedStart)
-	}
+	
 	h.sessions[msg.UserID] = &session{step: stepAuthor, userID: userID}
 	return h.sender.SendMessage(ctx, msg.ChatID, msgAskAuthor)
+}
+
+// tries to find user in inner database, if not found - redirect user to start
+func (h *Handler) getUser(ctx context.Context, msg Message) (int64,error) {
+	userID, ok, err := h.store.FindUser(ctx, msg.UserID)
+	
+	if err != nil {
+		return userID, fmt.Errorf("find user: %w", err)
+	}
+
+	if !ok {
+		return userID, h.sender.SendMessage(ctx, msg.ChatID, msgNeedStart)
+	}
+
+	return userID, nil
 }
 
 func (h *Handler) saveAuthor(ctx context.Context, msg Message, session *session) error {
