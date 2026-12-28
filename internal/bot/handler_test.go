@@ -69,8 +69,8 @@ type fakeSender struct {
 	texts []string
 }
 
-func (f *fakeSender) SendMessage(ctx context.Context, chatID int64, text string) error {
-	f.texts = append(f.texts, text)
+func (f *fakeSender) SendMessage(ctx context.Context, chatID int64, text string, replyMarkup string) error {
+	f.texts = append(f.texts, text, replyMarkup)
 	return nil
 }
 

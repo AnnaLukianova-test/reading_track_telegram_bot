@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 )
@@ -14,19 +15,28 @@ const (
 	pollTimeout = 25
 	httpTimeout = 35 * time.Second
 	// telegram api
-	telegramApiUrl = "https://api.telegram.org/bot"
-	telegramApiGetUpdatesMethodName = "getUpdates"
+	telegramApiUrl                   = "https://api.telegram.org/bot"
+	telegramApiGetUpdatesMethodName  = "getUpdates"
 	telegramApiSendMessageMethodName = "sendMessage"
 )
 
 type Client struct {
-	token string
-	http  *http.Client
+	token  string
+	http   *http.Client
+	logger *slog.Logger
 }
 
 type Update struct {
-	UpdateID int64    `json:"update_id"`
-	Message  *Message `json:"message"`
+	UpdateID      int64          `json:"update_id"`
+	Message       *Message       `json:"message"`
+	CallbackQuery *CallbackQuery `json:"callback_query"`
+}
+
+type CallbackQuery struct {
+	Data string   `json:"data"`
+	From *User    `json:"from"`
+	Chat Chat     `json:"chat"`
+	Mess *Message `json:"message"`
 }
 
 type Message struct {
@@ -46,18 +56,23 @@ type Chat struct {
 	ID int64 `json:"id"`
 }
 
-func NewClient(token string) *Client {
+func NewClient(token string, log *slog.Logger) *Client {
 	return &Client{
-		token: token,
-		http:  &http.Client{Timeout: httpTimeout},
+		token:  token,
+		http:   &http.Client{Timeout: httpTimeout},
+		logger: log,
 	}
+}
+
+func (u *Update) IsMessage() bool {
+	return u.Message != nil
 }
 
 func (c *Client) GetUpdates(ctx context.Context, offset int64) ([]Update, error) {
 	payload := map[string]any{
 		"offset":          offset,
 		"timeout":         pollTimeout,
-		"allowed_updates": []string{"message"},
+		"allowed_updates": []string{"message", "callback_query"},
 	}
 	var updates []Update
 	if err := c.post(ctx, telegramApiGetUpdatesMethodName, payload, &updates); err != nil {
@@ -69,11 +84,16 @@ func (c *Client) GetUpdates(ctx context.Context, offset int64) ([]Update, error)
 	return updates, nil
 }
 
-func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) error {
+func (c *Client) SendMessage(ctx context.Context, chatID int64, text string, reply_markup map[string]any) error {
 	payload := map[string]any{
 		"chat_id": chatID,
 		"text":    text,
 	}
+
+	if reply_markup != nil {
+		payload["reply_markup"] = reply_markup
+	}
+
 	return c.post(ctx, telegramApiSendMessageMethodName, payload, nil)
 }
 
@@ -89,7 +109,7 @@ func (c *Client) post(ctx context.Context, method string, payload any, dest any)
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.http.Do(req)
-	
+
 	if err != nil {
 		return fmt.Errorf("telegram %s: %w", method, err)
 	}
@@ -97,13 +117,13 @@ func (c *Client) post(ctx context.Context, method string, payload any, dest any)
 	defer resp.Body.Close()
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	
+
 	if err != nil {
 		return fmt.Errorf("read %s: %w", method, err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("telegram %s: status %d", method, resp.StatusCode)
+		return fmt.Errorf("telegram %s: status %d, resp.body %s, body %s", method, resp.StatusCode, string(raw), body)
 	}
 
 	var envelope struct {
@@ -124,11 +144,16 @@ func (c *Client) post(ctx context.Context, method string, payload any, dest any)
 	}
 
 	if dest != nil && len(envelope.Result) > 0 && string(envelope.Result) != "null" {
+		//
+		x, _ := json.Marshal(envelope.Result)
+		c.logger.Info(string(x))
+		//
+
 		if err := json.Unmarshal(envelope.Result, dest); err != nil {
 			return fmt.Errorf("decode %s result: %w", method, err)
 		}
 	}
-	
+
 	return nil
 }
 

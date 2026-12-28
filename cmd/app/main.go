@@ -49,8 +49,8 @@ func main() {
 	defer messageLog.Close()
 
 	store := db.NewStore(pool)
-	client := telegram.NewClient(cfg.TelegramBotToken)
-	handler := bot.New(store, client)
+	client := telegram.NewClient(cfg.TelegramBotToken, log)
+	handler := bot.New(store, client, log)
 	log.Info("telegram worker started", "log_file", cfg.LogFile)
 	worker.New(client, handler, messageLog, log).Run(ctx)
 	log.Info("shutdown")
